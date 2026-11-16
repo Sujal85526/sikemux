@@ -655,7 +655,7 @@ fn work_of(core: &Arc<Core>, agent_id: &str) -> Option<Work> {
         match head.as_deref() {
             Some(head) if landed(core, &project, worktree, head) => WorkAt::Landed,
             Some(_) => WorkAt::Committed,
-            None => work_in_checkouts(core, &project, agent_id),
+            None => work_in_checkouts(core, &project, agent_id, &cwd),
         }
     };
     let (own, shared) = match changes {
@@ -678,17 +678,22 @@ fn work_of(core: &Arc<Core>, agent_id: &str) -> Option<Work> {
 }
 
 /// Where the work stands for an agent whose folder is not a git checkout: in the checkouts
-/// holding the files it changed, each landing by its own rule. Nothing when no such checkout is left.
-fn work_in_checkouts(core: &Core, project: &str, agent_id: &str) -> WorkAt {
-    let checkouts = inbox::edited_checkouts(core, project, agent_id);
-    let unlanded = checkouts.iter().any(|checkout| {
-        let head = Git::quick(checkout).trimmed(&["rev-parse", "HEAD"]).ok();
-        head.is_some_and(|head| !landed_in(core, &checkout.to_string_lossy(), checkout, &head))
-    });
-    match (checkouts.is_empty(), unlanded) {
-        (true, _) => WorkAt::None,
-        (false, true) => WorkAt::Committed,
-        (false, false) => WorkAt::Landed,
+/// under it that hold the files it changed. Each lands by the rule the person chose for the
+/// project, else by its own history. Nothing when no such checkout with a commit is left.
+fn work_in_checkouts(core: &Core, project: &str, agent_id: &str, cwd: &Path) -> WorkAt {
+    let chosen = super::landing::means_now(core, project).chosen;
+    let landed: Vec<bool> = (inbox::edited_checkouts(core, project, agent_id, cwd).iter())
+        .filter_map(|checkout| {
+            let head = Git::quick(checkout).trimmed(&["rev-parse", "HEAD"]).ok()?;
+            let own = checkout.to_string_lossy();
+            let rule = if chosen { project } else { &*own };
+            Some(landed_in(core, rule, checkout, &head))
+        })
+        .collect();
+    match landed.as_slice() {
+        [] => WorkAt::None,
+        all if all.iter().all(|landed| *landed) => WorkAt::Landed,
+        _ => WorkAt::Committed,
     }
 }
 

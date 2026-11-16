@@ -665,16 +665,21 @@ pub(crate) fn uncommitted_files(
     if let Some(listed) = uncommitted_in(cwd, &files) {
         return listed;
     }
-    (checkouts_holding(&files).iter())
+    (checkouts_holding(&files, cwd).iter())
         .filter_map(|(checkout, files)| uncommitted_in(checkout, files))
         .flatten()
         .collect()
 }
 
-/// The git checkouts holding the files the agent changed in `project`, for an agent whose
-/// folder is not one itself, such as a folder of several repositories.
-pub(crate) fn edited_checkouts(core: &Core, project: &str, agent_id: &str) -> Vec<PathBuf> {
-    checkouts_holding(&edited_files(core, project, agent_id))
+/// The git checkouts around or under `cwd` that hold files the agent changed in `project`,
+/// for an agent whose folder is not a checkout itself, such as a folder of several repositories.
+pub(crate) fn edited_checkouts(
+    core: &Core,
+    project: &str,
+    agent_id: &str,
+    cwd: &Path,
+) -> Vec<PathBuf> {
+    checkouts_holding(&edited_files(core, project, agent_id), cwd)
         .into_keys()
         .collect()
 }
@@ -707,22 +712,18 @@ fn uncommitted_in(checkout: &Path, files: &[String]) -> Option<Vec<String>> {
     )
 }
 
-/// `files` by the git checkout each is in; files in no checkout, or whose folder is gone, are left out.
-fn checkouts_holding(files: &[String]) -> BTreeMap<PathBuf, Vec<String>> {
-    let mut checkout_of: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+/// `files` by the git checkout each is in, keeping the checkouts around or under `cwd`: a file
+/// the agent changed in a checkout elsewhere, such as its notes, is not this agent's work here.
+fn checkouts_holding(files: &[String], cwd: &Path) -> BTreeMap<PathBuf, Vec<String>> {
     let mut held: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for file in files {
-        let Some(folder) = Path::new(file).ancestors().skip(1).find(|dir| dir.is_dir()) else {
-            continue;
-        };
-        let checkout = checkout_of.entry(folder.to_path_buf()).or_insert_with(|| {
-            (Git::quick(folder)
-                .trimmed(&["rev-parse", "--show-toplevel"])
-                .ok())
-            .map(PathBuf::from)
-        });
+        let checkout = (Path::new(file).ancestors().skip(1))
+            .find(|dir| dir.is_absolute() && dir.join(".git").exists())
+            .filter(|checkout| checkout.starts_with(cwd) || cwd.starts_with(checkout));
         if let Some(checkout) = checkout {
-            held.entry(checkout.clone()).or_default().push(file.clone());
+            held.entry(checkout.to_path_buf())
+                .or_default()
+                .push(file.clone());
         }
     }
     held
