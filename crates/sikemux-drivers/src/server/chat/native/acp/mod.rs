@@ -134,16 +134,33 @@ fn describe(error: &Value) -> String {
         .map_or_else(|_| error_text(error), |error| error.to_string())
 }
 
-/// Why the agent would not open the chat's session. One that is not signed in is named, with
-/// where the person signs it in, since its own words name no agent.
-fn refused_open(error: &Value, provider: &str) -> String {
-    if error["code"] != AUTH_REQUIRED {
-        return describe(error);
+/// Why the agent would not open the chat's session, in its own words.
+enum Refused {
+    SignIn(String),
+    Other(String),
+}
+
+impl Refused {
+    fn of(error: &Value) -> Self {
+        let said = describe(error);
+        if error.get("code").and_then(Value::as_i64) == Some(AUTH_REQUIRED) {
+            Self::SignIn(said)
+        } else {
+            Self::Other(said)
+        }
     }
-    let agent = crate::agent_catalog::agent(provider).map_or(provider, |entry| entry.label);
-    format!(
-        "{agent} is not signed in. Sign in to it in Settings › Agents, or pick another agent in the model menu"
-    )
+}
+
+impl From<String> for Refused {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(error: &str) -> Self {
+        Self::Other(error.to_owned())
+    }
 }
 
 /// The largest picture handed to an ACP agent as itself. Agents differ in
@@ -389,7 +406,7 @@ impl Acp {
         driver: &Driver,
         launch: &ChatLaunch,
         servers: Vec<McpServer>,
-    ) -> Result<(String, Value), String> {
+    ) -> Result<(String, Value), Refused> {
         let request = NewSessionRequest::new(&launch.cwd)
             .mcp_servers(servers)
             .meta(native::session_meta(&launch.provider));
@@ -399,7 +416,7 @@ impl Acp {
             .map_err(|error| describe(&error))?
             .answer(None)
             .await
-            .map_err(|error| refused_open(&error, &launch.provider))?;
+            .map_err(|error| Refused::of(&error))?;
         let session_id = setup
             .get("sessionId")
             .and_then(Value::as_str)
@@ -416,7 +433,7 @@ impl Acp {
         driver: &Driver,
         launch: &ChatLaunch,
         reopens: Reopens,
-    ) -> Result<(String, Value), String> {
+    ) -> Result<(String, Value), Refused> {
         let servers = servers::tool_servers(launch);
         let Some(existing) = launch.resume_id.clone() else {
             return Self::open_new(driver, launch, servers).await;
@@ -456,7 +473,7 @@ impl Acp {
             Err(_) if driver.sink.reloading() && !driver.sink.has_answered() => {
                 Self::open_new(driver, launch, servers).await
             }
-            Err(error) => Err(refused_open(&error, &launch.provider)),
+            Err(error) => Err(Refused::of(&error)),
         }
     }
 
@@ -591,6 +608,7 @@ impl Backend for Acp {
         let command =
             crate::agent_catalog::agent(&launch.provider).map_or("", |entry| entry.command);
         let sign_in = crate::acp::sign_in::methods(&initialized, command);
+        let signs_in = !sign_in.is_empty();
         let initialized: InitializeResponse =
             serde_json::from_value(initialized).map_err(|error| failed(error.to_string()))?;
         if let Some(agent) = &initialized.agent_info {
@@ -613,7 +631,14 @@ impl Backend for Acp {
             Reopens::No
         };
 
-        let (session_id, setup) = Self::open(&driver, launch, reopens).await.map_err(failed)?;
+        let (session_id, setup) = match Self::open(&driver, launch, reopens).await {
+            Ok(opened) => opened,
+            Err(Refused::SignIn(said)) if signs_in => {
+                driver.sink.needs_sign_in();
+                return Err(said);
+            }
+            Err(Refused::SignIn(error) | Refused::Other(error)) => return Err(failed(error)),
+        };
         driver.sink.loaded();
 
         let mut acp = Self {
