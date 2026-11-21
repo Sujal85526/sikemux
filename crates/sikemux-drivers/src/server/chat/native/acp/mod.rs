@@ -42,7 +42,7 @@ pub struct Asked {
 
 const COMPACT: &str = "compact";
 
-/// The error code an agent turns a prompt down with when it needs a sign-in.
+/// The error code an agent turns a prompt, or a new session, down with when it needs a sign-in.
 const AUTH_REQUIRED: i64 = -32000;
 
 /// Shows a saved session of an agent that keeps one Sikemux can read, as the agent would
@@ -132,6 +132,18 @@ fn server_names(launch: &ChatLaunch) -> Arc<[String]> {
 fn describe(error: &Value) -> String {
     serde_json::from_value::<AcpError>(error.clone())
         .map_or_else(|_| error_text(error), |error| error.to_string())
+}
+
+/// Why the agent would not open the chat's session. One that is not signed in is named, with
+/// where the person signs it in, since its own words name no agent.
+fn refused_open(error: &Value, provider: &str) -> String {
+    if error["code"] != AUTH_REQUIRED {
+        return describe(error);
+    }
+    let agent = crate::agent_catalog::agent(provider).map_or(provider, |entry| entry.label);
+    format!(
+        "{agent} is not signed in. Sign in to it in Settings › Agents, or pick another agent in the model menu"
+    )
 }
 
 /// The largest picture handed to an ACP agent as itself. Agents differ in
@@ -378,15 +390,16 @@ impl Acp {
         launch: &ChatLaunch,
         servers: Vec<McpServer>,
     ) -> Result<(String, Value), String> {
+        let request = NewSessionRequest::new(&launch.cwd)
+            .mcp_servers(servers)
+            .meta(native::session_meta(&launch.provider));
         let setup = driver
-            .call(
-                AGENT_METHOD_NAMES.session_new,
-                NewSessionRequest::new(&launch.cwd)
-                    .mcp_servers(servers)
-                    .meta(native::session_meta(&launch.provider)),
-                None,
-            )
-            .await?;
+            .rpc
+            .start(AGENT_METHOD_NAMES.session_new, params(request)?)
+            .map_err(|error| describe(&error))?
+            .answer(None)
+            .await
+            .map_err(|error| refused_open(&error, &launch.provider))?;
         let session_id = setup
             .get("sessionId")
             .and_then(Value::as_str)
@@ -443,7 +456,7 @@ impl Acp {
             Err(_) if driver.sink.reloading() && !driver.sink.has_answered() => {
                 Self::open_new(driver, launch, servers).await
             }
-            Err(error) => Err(describe(&error)),
+            Err(error) => Err(refused_open(&error, &launch.provider)),
         }
     }
 
