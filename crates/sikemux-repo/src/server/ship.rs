@@ -622,7 +622,15 @@ fn read(
         sends = Some(ship.what.clone());
     }
     let name = core.names().name_or_id(agent_id);
-    let judged = places::judge(core, &project, &ship, &name, addresses, plain.as_deref());
+    let judged = places::judge(
+        core,
+        &project,
+        &ship,
+        &name,
+        addresses,
+        plain.as_deref(),
+        exact,
+    );
     Ok(Reading::Judged(Box::new(Reads {
         merging: merging.is_some(),
         cwd: cwd.to_owned(),
