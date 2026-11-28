@@ -383,6 +383,8 @@ pub async fn move_chat(core: &Arc<Core>, agent_id: &str, account: ChatAccount) -
     core.workspaces()
         .edit_agent(agent_id, |agent| agent.profile_id = Some(to))?;
     if core.chats().get(agent_id).is_none() {
+        core.workspaces()
+            .note_moved_asleep(agent_id, account.clone());
         if before.as_deref() != Some(account.id.as_str()) {
             core.workspaces().note_moved(agent_id, true);
             tell_sleeping(core, agent_id, before.as_deref(), &account).await;

@@ -438,6 +438,18 @@ impl Workspaces {
         self.recent_stale();
     }
 
+    /// Keeps the account a chat with no agent running was moved to, so it wakes on that one
+    /// and not on the one it stopped on.
+    pub fn note_moved_asleep(&self, agent_id: &str, account: ChatAccount) {
+        let _ = self.change(|saved| {
+            if let Some(kept) = saved.kept_mut(agent_id) {
+                kept.account = Some(account);
+                kept.fallbacks.clear();
+            }
+            Ok(())
+        });
+    }
+
     /// How the agent's chat was last running, to start it again.
     pub fn kept_launch(&self, agent_id: &str) -> Option<Kept> {
         self.published.locked().saved.kept(agent_id).cloned()
