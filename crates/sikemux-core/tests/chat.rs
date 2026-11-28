@@ -996,3 +996,37 @@ async fn a_failed_chat_moved_while_asleep_opens_without_the_failure() {
     assert!(opened.head().failure.is_none(), "{:?}", opened.head());
     assert!(opened.head().error.is_none(), "{:?}", opened.head());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_moved_while_asleep_wakes_on_the_account_it_moved_to() {
+    let core = TestCore::start();
+    let (client, mut chat) = core.connect("agent-woken").await;
+    let history = tempfile::tempdir().expect("history");
+    let launch = account_launch("agent-woken", history.path(), "");
+    client.acp_start(launch).await.expect("start");
+    let who = || ask::AcpPrompt {
+        agent_id: "agent-woken".into(),
+        message_id: None,
+        text: "who".into(),
+        paths: Vec::new(),
+        context: Vec::new(),
+    };
+    client.ask(who()).await.expect("prompt");
+    until_answered(&mut chat, "account personal").await;
+    let stopped = client
+        .call("stopChatIfIdle", json!({ "agentId": "agent-woken" }))
+        .await
+        .expect("sleep");
+    assert_eq!(stopped["stopped"], true);
+
+    client
+        .ask(ask::AcpSwitchAccount {
+            agent_id: "agent-woken".into(),
+            account: account("spare", "Spare"),
+        })
+        .await
+        .expect("switch");
+    client.ask(who()).await.expect("a send wakes the chat");
+    chat.until(|chat| !chat.head().running && chat.text().ends_with("account spare"))
+        .await;
+}
