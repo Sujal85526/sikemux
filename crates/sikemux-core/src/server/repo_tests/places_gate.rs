@@ -1194,6 +1194,54 @@ async fn always_allow_is_offered_on_an_unconfirmed_list_for_its_place_alone() {
     }
 }
 
+/// A push that deploys one project on Vercel, already on always allow there, was asked about
+/// under another project's name, and then once more for each project on the host with a Vercel
+/// place of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_to_a_projects_own_repository_asks_at_no_other_projects_vercel() {
+    let (ours, theirs) = (repo(), repo());
+    let (cwd, project) = work_of(&ours);
+    let (site, _) = work_of(&theirs);
+    let shop = "git@github.com:acme/shop.git";
+    for (checkout, address) in [(&cwd, shop), (&site, "https://github.com/acme/site.git")] {
+        std::fs::write(checkout.join("vercel.json"), "{}").unwrap();
+        git(checkout, &["remote", "set-url", "origin", address]);
+    }
+    let core = core_at(None, &project, found::in_files(&cwd));
+    core.workspaces().project_for(&site).unwrap();
+    let push = || Ship {
+        kind: ShipKind::Push,
+        what: "git push origin HEAD:main".to_owned(),
+        target: None,
+    };
+    let more_work = |text: &str| {
+        std::fs::write(cwd.join("app.txt"), text).unwrap();
+        git(&cwd, &["commit", "-am", text]);
+    };
+    let asked_at_theirs = || {
+        let site = sikemux_process::files::real_path(&site).unwrap();
+        (open_calls(&core).iter())
+            .filter(|call| {
+                sikemux_process::files::real_path(&call.project).is_ok_and(|at| at == site)
+            })
+            .count()
+    };
+    assert!(run(&core, push(), &cwd).is_err());
+    assert_eq!(asked_at_theirs(), 0);
+    let call = open_calls(&core).remove(0);
+    answer(&core, &call.id, ship::ALWAYS).await;
+    more_work("three");
+    assert!(run(&core, push(), &cwd).unwrap().is_some());
+    assert_eq!(asked_at_theirs(), 0);
+    assert!(run(&core, deploy("vercel --prod"), &cwd).is_err());
+    assert_eq!(asked_at_theirs(), 1);
+    for address in [shop, "git@code:acme/site.git"] {
+        git(&site, &["remote", "set-url", "origin", address]);
+        more_work(address);
+        assert!(run(&core, push(), &cwd).is_err(), "{address}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_to_a_push_covers_that_push() {
     let dir = repo();
