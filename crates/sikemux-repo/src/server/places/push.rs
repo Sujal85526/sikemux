@@ -766,6 +766,27 @@ pub fn is_remote_of(repo: &str, root: &Path) -> bool {
         })
 }
 
+/// The repositories the checkout at `root` has as remotes, each as [`plain`] names one.
+pub fn remotes_of(root: &Path) -> Option<Vec<String>> {
+    let remotes = Git::quick(root).trimmed(&["remote", "-v"]).ok()?;
+    let urls = (remotes.lines()).filter_map(|line| line.split_whitespace().nth(1));
+    Some(urls.map(repository_at).collect())
+}
+
+/// Whether `repository`, as [`plain`] names one, is on a code host and written plainly: an
+/// owner and a name, with nothing the host would resolve or decode into another spelling.
+pub fn on_code_host(repository: &str) -> bool {
+    let named = |part: &str| {
+        part.chars().any(|c| c != '.')
+            && (part.chars()).all(|c| c.is_ascii_alphanumeric() || "._-~".contains(c))
+    };
+    CODE_HOSTS.iter().any(|host| {
+        (repository.strip_prefix(*host))
+            .and_then(|path| path.strip_prefix('/'))
+            .is_some_and(|path| path.split('/').count() >= 2 && path.split('/').all(named))
+    })
+}
+
 /// Where a write through GitHub's API to the code of the repository checked out at `root` lands.
 pub fn api_reach(lands: &Lands, root: &Path) -> Reach {
     match lands {

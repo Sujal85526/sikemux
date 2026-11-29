@@ -33,7 +33,7 @@ use super::access::Peer;
 use super::changed::{Topic, What};
 use super::connection::blocking;
 use super::{Core, CoreResult};
-use crate::ship::Ship;
+use crate::ship::{Ship, Target};
 
 /// Actions seen that no place covers, past which the one heard of longest ago goes.
 const MAX_SEEN: usize = 64;
@@ -138,7 +138,8 @@ pub fn judge(
 
 /// [`judge`], but by another of this host's projects where one of its production places takes
 /// `ship` and asks more of it, so a change to that project's production waits as its own would.
-/// Returns the project that decided.
+/// A plain push or merge into `project`'s own repository leaves out a project it provably
+/// doesn't deploy. Returns the project that decided.
 pub fn judge_anywhere(
     core: &Core,
     project: &str,
@@ -155,9 +156,14 @@ pub fn judge_anywhere(
     let others = (core.workspaces().project_paths().into_iter())
         .map(|path| path.to_string_lossy().into_owned())
         .filter(|other| other != project);
+    let pushed_to = plain.filter(|repository| deploys_its_own(project, ship, repository));
     for other in others {
         let (places, _) = current(core, &other);
         if !(places.iter()).any(|place| place.shown.production && place.recognises(ship)) {
+            continue;
+        }
+        if pushed_to.is_some_and(|repository| deploys_elsewhere(&other, &places, ship, repository))
+        {
             continue;
         }
         let theirs = judge(core, &other, ship, agent, addresses, plain, rewrites);
@@ -166,6 +172,40 @@ pub fn judge_anywhere(
         }
     }
     decided
+}
+
+/// Whether `ship` is a push or merge into `repository` that deploys on Vercel, and `repository`
+/// is one the checkout of `project` is of.
+fn deploys_its_own(project: &str, ship: &Ship, repository: &str) -> bool {
+    let target = ship.target.as_ref().map(Target::bare);
+    matches!(target, Some(Target::Vercel { production: true }))
+        && push::on_code_host(repository)
+        && push::remotes_of(Path::new(project)).is_some_and(|own| lists(&own, repository))
+}
+
+/// Whether a push into `repository` provably deploys nothing of `other`, whose `places` take
+/// `ship`: only its own link to Vercel, which names no repository, makes them take it, and its
+/// checkout is of other repositories.
+fn deploys_elsewhere(other: &str, places: &[Place], ship: &Ship, repository: &str) -> bool {
+    let by_link_alone = |place: &Place| {
+        (place.recognise.iter())
+            .filter(|fact| place::covers(fact, ship))
+            .all(|fact| matches!(fact, Recognise::VercelTarget { .. }))
+    };
+    let root = Path::new(other);
+    (found::in_files(root).iter()).any(|place| place.recognises(ship))
+        && (places.iter())
+            .filter(|place| place.shown.production && place.recognises(ship))
+            .all(by_link_alone)
+        && push::remotes_of(root).is_some_and(|theirs| {
+            !theirs.is_empty()
+                && theirs.iter().all(|remote| push::on_code_host(remote))
+                && !lists(&theirs, repository)
+        })
+}
+
+fn lists(remotes: &[String], repository: &str) -> bool {
+    (remotes.iter()).any(|remote| remote.eq_ignore_ascii_case(repository))
 }
 
 /// How much a judgement holds an action back.
